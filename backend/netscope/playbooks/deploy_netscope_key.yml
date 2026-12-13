@@ -1,0 +1,51 @@
+---
+# Adds the NetScope public key alongside existing keys. Nothing is removed.
+- name: Deploy NetScope SSH key
+  hosts: "{{ target | default('linux_debian:linux_rhel:linux_other:proxmox_hosts:macos_hosts') }}"
+  gather_facts: true
+  become: true
+
+  vars:
+    netscope_public_key: ""      # injected by NetScope at runtime
+    netscope_source_ip: ""       # optional from= restriction
+    netscope_user: "{{ ansible_user }}"
+
+  tasks:
+    - name: Validate input
+      ansible.builtin.assert:
+        that:
+          - netscope_public_key | length > 0
+          - netscope_public_key is match('^(ssh-ed25519|ssh-rsa|ecdsa-) ')
+        fail_msg: "netscope_public_key is missing or malformed."
+
+    - name: Ensure .ssh directory exists
+      ansible.builtin.file:
+        path: "~{{ netscope_user }}/.ssh"
+        state: directory
+        mode: "0700"
+        owner: "{{ netscope_user }}"
+
+    - name: Install NetScope public key
+      ansible.posix.authorized_key:
+        user: "{{ netscope_user }}"
+        key: "{{ netscope_public_key }}"
+        state: present
+        exclusive: false
+        comment: "netscope-managed"
+        key_options: >-
+          {{ ('from="' ~ netscope_source_ip ~ '",') if netscope_source_ip | length > 0 else '' }}no-agent-forwarding,no-X11-forwarding,no-user-rc
+      register: key_result
+
+    - name: Verify key is present
+      ansible.builtin.shell:
+        cmd: grep -c 'netscope-managed' ~{{ netscope_user }}/.ssh/authorized_keys
+      register: verify
+      changed_when: false
+
+    - name: Emit NetScope result
+      ansible.builtin.debug:
+        msg:
+          netscope_result: key_deploy
+          device_id: "{{ netscope_device_id | default('') }}"
+          installed: "{{ key_result.changed }}"
+          key_count: "{{ verify.stdout | trim }}"

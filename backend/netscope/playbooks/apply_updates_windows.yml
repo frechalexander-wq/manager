@@ -1,0 +1,77 @@
+---
+- name: Apply updates (Windows)
+  hosts: "{{ target }}"
+  gather_facts: false
+  serial: 1
+
+  vars:
+    allow_reboot: false
+    do_windows_update: true
+    do_winget: true
+    winget_ids: []
+
+  pre_tasks:
+    - name: Abort without explicit target
+      ansible.builtin.fail:
+        msg: "Refusing to run without an explicit --limit target."
+      when: target is not defined or target == 'all'
+      run_once: true
+
+  tasks:
+    - name: Install Windows Updates
+      ansible.windows.win_updates:
+        category_names:
+          - SecurityUpdates
+          - CriticalUpdates
+          - UpdateRollups
+          - Updates
+          - DefinitionUpdates
+        reboot: "{{ allow_reboot | bool }}"
+        reboot_timeout: 1800
+      register: wu_result
+      when: do_windows_update | bool
+
+    - name: Upgrade selected winget packages
+      ansible.windows.win_shell: |
+        $w = Get-ChildItem `
+          "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe" `
+          -ErrorAction SilentlyContinue | Sort-Object Name -Descending |
+          Select-Object -First 1 -ExpandProperty FullName
+        if (-not $w) { 'WINGET_NOT_FOUND'; exit 0 }
+        $ids = @({{ winget_ids | map('regex_replace', '^(.*)$', "'\1'") | join(',') }})
+        if ($ids.Count -eq 0) {
+          & $w upgrade --all --silent --accept-package-agreements `
+             --accept-source-agreements --disable-interactivity | Out-String
+        } else {
+          foreach ($id in $ids) {
+            & $w upgrade --id $id --silent --accept-package-agreements `
+               --accept-source-agreements --disable-interactivity | Out-String
+          }
+        }
+      register: winget_result
+      changed_when: "'No applicable upgrade' not in (winget_result.stdout | default(''))"
+      failed_when: false
+      when: do_winget | bool
+
+    - name: Re-check pending reboot
+      ansible.windows.win_shell: |
+        $r = $false
+        if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $r = $true }
+        if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $r = $true }
+        $r
+      register: reboot_pending
+      changed_when: false
+
+    - name: Emit NetScope result
+      ansible.builtin.debug:
+        msg:
+          netscope_result: update_apply
+          device_id: "{{ netscope_device_id | default('') }}"
+          windows_updates_installed: >-
+            {{ wu_result.installed_update_count | default(0) }}
+          windows_updates_failed: >-
+            {{ wu_result.failed_update_count | default(0) }}
+          winget_output: "{{ winget_result.stdout | default('') }}"
+          rebooted: "{{ wu_result.rebooted | default(false) }}"
+          reboot_required: >-
+            {{ (reboot_pending.stdout | default('False') | trim) == 'True' }}

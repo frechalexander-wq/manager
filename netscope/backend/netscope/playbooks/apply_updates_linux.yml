@@ -1,0 +1,113 @@
+---
+# Applies updates. Always run with --check first from the UI.
+- name: Apply updates (Linux)
+  hosts: "{{ target }}"
+  gather_facts: true
+  become: true
+  serial: "{{ batch_size | default(1) }}"
+  any_errors_fatal: false
+
+  vars:
+    allow_reboot: false
+    security_only: false
+    package_list: []
+
+  pre_tasks:
+    - name: Abort when no explicit target was given
+      ansible.builtin.fail:
+        msg: "Refusing to run without an explicit --limit target."
+      when: target is not defined or target == 'all'
+      run_once: true
+
+    - name: Snapshot package state before upgrade
+      ansible.builtin.shell:
+        cmd: >-
+          {{ 'dpkg -l | awk "/^ii/{print \$2\"=\"\$3}"'
+             if ansible_pkg_mgr == 'apt'
+             else 'rpm -qa --qf "%{NAME}=%{VERSION}-%{RELEASE}\n"' }}
+        executable: /bin/bash
+      register: pkg_before
+      changed_when: false
+
+  tasks:
+    - name: Upgrade selected apt packages
+      ansible.builtin.apt:
+        name: "{{ package_list }}"
+        state: latest
+        update_cache: true
+      when:
+        - ansible_pkg_mgr == 'apt'
+        - package_list | length > 0
+      register: apt_sel
+
+    - name: Full apt upgrade
+      ansible.builtin.apt:
+        upgrade: "{{ 'dist' if not security_only else 'yes' }}"
+        update_cache: true
+        autoremove: true
+        autoclean: true
+      when:
+        - ansible_pkg_mgr == 'apt'
+        - package_list | length == 0
+      register: apt_all
+
+    - name: Upgrade selected dnf packages
+      ansible.builtin.dnf:
+        name: "{{ package_list }}"
+        state: latest
+      when:
+        - ansible_pkg_mgr in ['dnf', 'yum']
+        - package_list | length > 0
+      register: dnf_sel
+
+    - name: Full dnf upgrade
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest
+        security: "{{ security_only }}"
+      when:
+        - ansible_pkg_mgr in ['dnf', 'yum']
+        - package_list | length == 0
+      register: dnf_all
+
+  post_tasks:
+    - name: Snapshot package state after upgrade
+      ansible.builtin.shell:
+        cmd: >-
+          {{ 'dpkg -l | awk "/^ii/{print \$2\"=\"\$3}"'
+             if ansible_pkg_mgr == 'apt'
+             else 'rpm -qa --qf "%{NAME}=%{VERSION}-%{RELEASE}\n"' }}
+        executable: /bin/bash
+      register: pkg_after
+      changed_when: false
+
+    - name: Determine reboot requirement
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_flag
+      when: ansible_pkg_mgr == 'apt'
+
+    - name: Reboot host
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+        post_reboot_delay: 15
+        test_command: whoami
+      when:
+        - allow_reboot | bool
+        - reboot_flag.stat.exists | default(false)
+
+    - name: Emit NetScope result
+      ansible.builtin.debug:
+        msg:
+          netscope_result: update_apply
+          device_id: "{{ netscope_device_id | default('') }}"
+          changed: >-
+            {{ (apt_sel.changed | default(false))
+               or (apt_all.changed | default(false))
+               or (dnf_sel.changed | default(false))
+               or (dnf_all.changed | default(false)) }}
+          upgraded: >-
+            {{ pkg_after.stdout_lines | difference(pkg_before.stdout_lines) }}
+          reboot_required: "{{ reboot_flag.stat.exists | default(false) }}"
+          rebooted: >-
+            {{ (allow_reboot | bool) and (reboot_flag.stat.exists | default(false)) }}

@@ -1,0 +1,83 @@
+x-common: &common
+  restart: unless-stopped
+  env_file: .env
+  networks: [netscope]
+
+services:
+  api:
+    <<: *common
+    build: ./backend
+    command: uvicorn netscope.main:app --host 0.0.0.0 --port 8080
+    ports: ["8080:8080"]
+    volumes:
+      - ns_data:/data
+      - ns_backup:/backup
+    depends_on: [postgres, redis, victoriametrics]
+    cap_add: [NET_RAW, NET_ADMIN]     # Nmap SYN-Scans
+
+  worker:
+    <<: *common
+    build: ./backend
+    command: celery -A netscope.tasks.celery_app worker -B -l info -Q scans,metrics,exec
+    volumes:
+      - ns_data:/data
+      - ns_backup:/backup
+    depends_on: [api]
+    cap_add: [NET_RAW, NET_ADMIN]
+
+  ui:
+    <<: *common
+    build: ./frontend
+    ports: ["8081:80"]
+
+  postgres:
+    <<: *common
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [ns_pg:/var/lib/postgresql/data]
+
+  redis:
+    <<: *common
+    image: redis:7-alpine
+
+  victoriametrics:
+    <<: *common
+    image: victoriametrics/victoria-metrics:v1.102.0
+    command:
+      - --retentionPeriod=90d
+      - --dedup.minScrapeInterval=30s
+    volumes: [ns_vm:/victoria-metrics-data]
+
+  iperf3:
+    <<: *common
+    image: networkstatic/iperf3
+    command: -s
+    ports: ["5201:5201"]
+
+  # ── nur bei NETSCOPE_MODE=full ─────────────────────────────────────────
+  gvmd:
+    <<: *common
+    image: greenbone/gvmd:stable
+    volumes: [ns_gvm:/var/lib/gvm, ns_gvm_run:/run/gvmd]
+    profiles: [full]
+
+  ospd-openvas:
+    <<: *common
+    image: greenbone/ospd-openvas:stable
+    volumes: [ns_gvm:/var/lib/openvas, ns_gvm_run:/run/ospd]
+    cap_add: [NET_RAW, NET_ADMIN]
+    profiles: [full]
+
+networks:
+  netscope:
+
+volumes:
+  ns_pg: {}
+  ns_vm: {}
+  ns_data: {}
+  ns_backup: {}
+  ns_gvm: {}
+  ns_gvm_run: {}

@@ -1,0 +1,110 @@
+---
+- name: Collect pending updates (Windows)
+  hosts: "{{ target | default('windows_hosts') }}"
+  gather_facts: true
+
+  tasks:
+    - name: Ensure NuGet provider is present
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'SilentlyContinue'
+        if (-not (Get-PackageProvider -Name NuGet -ListAvailable)) {
+          Install-PackageProvider -Name NuGet -Force -Scope AllUsers | Out-Null
+        }
+      changed_when: false
+      failed_when: false
+
+    - name: Ensure PSWindowsUpdate module is present
+      ansible.windows.win_shell: |
+        if (-not (Get-Module -ListAvailable -Name PSWindowsUpdate)) {
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module PSWindowsUpdate -Force -Scope AllUsers
+        }
+        (Get-Module -ListAvailable -Name PSWindowsUpdate)[0].Version.ToString()
+      register: pswu
+      changed_when: false
+      failed_when: false
+
+    - name: Query Windows Updates
+      ansible.windows.win_shell: |
+        Import-Module PSWindowsUpdate -ErrorAction Stop
+        $u = Get-WindowsUpdate -MicrosoftUpdate -ErrorAction SilentlyContinue
+        $u | Select-Object KB, Title, Size,
+             @{N='Severity';E={$_.MsrcSeverity}},
+             @{N='RebootRequired';E={$_.RebootRequired}} |
+          ConvertTo-Json -Compress -Depth 3
+      register: wu
+      changed_when: false
+      failed_when: false
+
+    # winget lives in a user context — resolve its real path first
+    - name: Locate winget binary
+      ansible.windows.win_shell: |
+        $p = Get-ChildItem `
+          "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe" `
+          -ErrorAction SilentlyContinue | Sort-Object Name -Descending |
+          Select-Object -First 1 -ExpandProperty FullName
+        if ($p) { $p } else { '' }
+      register: winget_path
+      changed_when: false
+      failed_when: false
+
+    - name: Query winget upgrades (direct invocation)
+      ansible.windows.win_shell: |
+        $w = '{{ winget_path.stdout | trim }}'
+        & $w upgrade --accept-source-agreements --disable-interactivity |
+          Out-String
+      register: winget_direct
+      changed_when: false
+      failed_when: false
+      when: (winget_path.stdout | trim) | length > 0
+
+    # Fallback: scheduled task in the interactive user's context
+    - name: Query winget upgrades via scheduled task
+      ansible.windows.win_shell: |
+        $out = "$env:TEMP\netscope_winget.txt"
+        Remove-Item $out -ErrorAction SilentlyContinue
+        $user = (Get-CimInstance Win32_ComputerSystem).UserName
+        if (-not $user) { 'NO_INTERACTIVE_USER'; exit 0 }
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+          -Argument "-NoProfile -Command winget upgrade --disable-interactivity | Out-File -Encoding utf8 '$out'"
+        $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
+        Register-ScheduledTask -TaskName 'NetScopeWingetCheck' -Action $action `
+          -Principal $principal -Force | Out-Null
+        Start-ScheduledTask -TaskName 'NetScopeWingetCheck'
+        $n = 0
+        while ((Get-ScheduledTask -TaskName 'NetScopeWingetCheck').State -ne 'Ready' -and $n -lt 60) {
+          Start-Sleep 2; $n++
+        }
+        Unregister-ScheduledTask -TaskName 'NetScopeWingetCheck' -Confirm:$false
+        if (Test-Path $out) { Get-Content $out -Raw } else { 'TASK_NO_OUTPUT' }
+      register: winget_task
+      changed_when: false
+      failed_when: false
+      when: (winget_path.stdout | trim) | length == 0
+
+    - name: Check pending reboot
+      ansible.windows.win_shell: |
+        $r = $false
+        if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $r = $true }
+        if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $r = $true }
+        $r
+      register: reboot_pending
+      changed_when: false
+      failed_when: false
+
+    - name: Emit NetScope result
+      ansible.builtin.debug:
+        msg:
+          netscope_result: update_check
+          device_id: "{{ netscope_device_id | default('') }}"
+          manager: windows
+          os: "{{ ansible_os_name | default('Windows') }}"
+          pswindowsupdate_version: "{{ pswu.stdout | default('') | trim }}"
+          windows_updates_json: "{{ wu.stdout | default('') | trim }}"
+          winget_raw: >-
+            {{ winget_direct.stdout | default(winget_task.stdout) | default('') }}
+          winget_method: >-
+            {{ 'direct' if (winget_path.stdout | trim) | length > 0
+               else 'scheduled_task' }}
+          reboot_required: >-
+            {{ (reboot_pending.stdout | default('False') | trim) == 'True' }}

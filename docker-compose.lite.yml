@@ -1,0 +1,11 @@
+# Lite deployment override (runs without Greenbone/OpenVAS, ~2 GB RAM, LXC-friendly)
+# Usage: docker compose -f docker-compose.yml -f docker-compose.lite.yml up -d --build
+services:
+  api:
+    environment:
+      NETSCOPE_MODE: lite
+      GREENBONE_ENABLED: "false"
+  worker:
+    environment:
+      NETSCOPE_MODE: lite
+      GREENBONE_ENABLED: "false"

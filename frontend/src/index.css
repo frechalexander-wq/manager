@@ -1,0 +1,9 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+.react-grid-item.react-grid-placeholder {
+  background: rgba(56, 189, 248, 0.2) !important;
+  border: 2px dashed rgba(56, 189, 248, 0.7) !important;
+  border-radius: 0.75rem;
+}

@@ -14,7 +14,7 @@ newgrp docker
 ## 2. Clone & Configure
 ```bash
 sudo mkdir -p /opt/netscope && sudo chown $USER:$USER /opt/netscope
-git clone https://github.com/YOUR-USER/netscope.git /opt/netscope
+git clone https://github.com/frechalexander-wq/manager.git /opt/netscope
 cd /opt/netscope
 cp .env.example .env
 make keygen

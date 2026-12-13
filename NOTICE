@@ -1,0 +1,8 @@
+NetScope bundles or interfaces with:
+  Nmap                  — Nmap Public Source License (not redistributed, installed via apt)
+  Greenbone/OpenVAS     — GPL-2.0 (separate containers)
+  Apache Guacamole      — Apache-2.0 (external service, REST API only)
+  noVNC                 — MPL-2.0
+  xterm.js              — MIT
+  VictoriaMetrics       — Apache-2.0
+  react-grid-layout     — MIT

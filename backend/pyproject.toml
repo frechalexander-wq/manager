@@ -14,6 +14,9 @@ dependencies = [
   "python-jose[cryptography]>=3.3", "cryptography>=43",
   "python-nmap>=0.7", "pysnmp>=6.2", "asyncssh>=2.18",
   "pywinrm[kerberos]>=0.5", "ansible-runner>=2.4",
-  "python-ldap3>=2.9", "proxmoxer>=2.2", "websockets>=13",
+  "ldap3>=2.9", "proxmoxer>=2.2", "websockets>=13",
   "pyyaml>=6.0", "python-gvm>=24.0"
 ]
+
+[tool.setuptools.packages.find]
+include = ["netscope*"]
